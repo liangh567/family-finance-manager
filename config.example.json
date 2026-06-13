@@ -1,0 +1,11 @@
+{
+  "base_token": "bas_replace_me",
+  "admin_open_id": "ou_replace_me",
+  "roles": {
+    "ou_replace_me": "admin"
+  },
+  "report_target": "user:ou_replace_me",
+  "report_account": "xiaoshuai",
+  "report_timezone": "Asia/Shanghai",
+  "anomaly_threshold": "0.30"
+}
