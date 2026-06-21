@@ -21,13 +21,16 @@ description: >
 7. 行情只使用 `mx-finance-data` 的原始结构化 JSON，不从 Markdown 回答中抽数字。
 8. 自动估值只能追加行情和快照，不能修改持仓数量、成本、现金余额或负债余额。
 9. 整体行情获取失败时不创建正式快照，并向管理员发送失败原因。
-10. 回复末尾说明使用了 `family-finance-manager`；若调用行情，再同时说明使用了
+10. Base 生产读写固定使用当前飞书用户身份，不得切换 bot、撤销 OAuth 或迁移
+    Base 来试错。
+11. 回复末尾说明使用了 `family-finance-manager`；若调用行情，再同时说明使用了
     `mx-finance-data`。
 
 ## 必读参考
 
 - 建表、字段和记录映射：读取 `references/base-schema.md`
 - 对话、确认、冲销和恢复：读取 `references/conversation-contract.md`
+- Base 稳定写入和错误恢复：读取 `references/base-write-reliability.md`
 - 估值、行情质量和日报：读取 `references/valuation-policy.md`
 - 安装、Base 初始化和 cron：读取 `references/runtime-setup.md`
 
@@ -36,6 +39,14 @@ description: >
 从 `{baseDir}/config.local.json` 读取 Base token、管理员 open_id、角色白名单和
 日报目标。文件不存在时，停止写入并提示先根据 `config.example.json` 配置；
 不得把 open_id、token 或密钥写入 `SKILL.md`、操作日志或公开回复。
+
+每次 Base 调用前都重新读取 `base_token` 的完整值。不得使用缩略 token、聊天
+历史中的 token、URL 截取结果或模型记忆中的 token；不得使用缩略 token
+（例如包含 `...` 或 `…` 的值）。
+
+open_id 是飞书应用隔离的。只使用当前 `xiaoshuai` 会话提供的 sender open_id
+做白名单校验；不得拿另一套 `lark-cli` 应用返回的 open_id 与之比较，也不得据此
+改写角色配置或判断“用户变了”。
 
 ## 动作路由
 
@@ -76,23 +87,40 @@ python3 {baseDir}/scripts/calculate_ledger.py \
 
 6. 展示操作编号、记录内容、现金变化、持仓变化、费用和预计净资产影响。
 7. 用户明确确认后，在操作日志中将状态从 `PREVIEWED` 更新为 `CONFIRMED`。
-8. 按 `交易事实 -> 现金 -> 持仓 -> 操作日志` 执行，每完成一步就记录步骤名。
-9. 全部完成后写 `COMPLETED`。中途失败写 `RECOVERY_REQUIRED`，回复已完成步骤和
+8. 确认操作日志记录仍为 `PREVIEWED` 后更新为 `APPLYING`，再按
+   `交易事实 -> 现金 -> 持仓 -> 操作日志` 串行执行。
+9. 每次写入必须取得 `record_id`，随后按业务主键回读并核对关键字段；只有回读
+   一致才记录该步骤完成。响应不明确时先回读，禁止盲目重复创建。
+10. 全部完成后写 `COMPLETED`。中途失败写 `RECOVERY_REQUIRED`，回复已完成步骤和
    失败原因；重试时跳过已完成步骤。
-10. 同一 `operation_id` 已为 `COMPLETED` 时直接返回原结果，禁止重复写入。
+11. 同一 `operation_id` 已为 `COMPLETED` 时直接返回原结果，禁止重复写入。
 
 ## Base 工具
 
-优先使用 OpenClaw 原生工具：
+生产记录只使用 `feishu_bitable_app_table_record` 的当前用户身份连接器。
+`feishu_bitable_app`、`feishu_bitable_app_table` 和
+`feishu_bitable_app_table_field` 仅用于读取真实 Base、表和字段结构。
 
-- `feishu_bitable_app`
-- `feishu_bitable_app_table`
-- `feishu_bitable_app_table_field`
-- `feishu_bitable_app_table_record`
-- `feishu_bitable_app_table_view`
+不要在同一操作中混用 `lark-cli --as bot`、裸 API 或其他 Base。当前生产 Base
+已验证 bot 身份可读但写入会返回 `91403`；切换身份只会制造假故障。
+`lark-cli` 使用独立应用和独立 OAuth，其登录状态不能证明 OpenClaw 用户连接器
+是否已授权，反之亦然。
 
 调用写工具前先读表结构。批量写入不得超过工具限制。Base 不提供跨表事务，
 因此必须依赖操作日志的状态和已完成步骤恢复，不能把多次调用描述成原子事务。
+
+遇到错误时将原始 JSON 保存到临时文件并运行：
+
+```bash
+python3 {baseDir}/scripts/base_reliability.py classify --input error.json
+```
+
+`NOTEXIST` 不等于 OAuth 失效。它优先表示 token/table ID 不完整、错误或资源定位
+不一致：重新从配置读取完整 token，用同一用户身份读取 Base 和表；不得因此撤销
+OAuth、要求用户重复授权、添加 bot 协作者、重启 Gateway、创建新 Base 或迁移数据。
+只有明确的 `need_user_authorization` / `token_missing` 才重做同一连接器的 OAuth；
+`91403`、`permission` 或 `forbidden` 进入同一用户身份的权限恢复流程。
+`1254291` 表示并发写冲突，应保持串行、短暂等待后对同一请求最多重试一次。
 
 ## 每日估值与日报
 

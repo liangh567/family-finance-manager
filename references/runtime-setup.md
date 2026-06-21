@@ -31,6 +31,11 @@ Do not create another agent or replace the existing multi-account bindings.
    `config.local.json`.
 6. Use Base table/field list tools to verify all nine tables and links.
 
+Production Feishu conversations must use the OpenClaw user-identity Base
+connector described in `base-write-reliability.md`. Do not fall back to
+`lark-cli --as bot`; this Base has been observed to allow bot reads while
+rejecting bot writes with `91403`.
+
 ## Cron
 
 Preview cron arguments:

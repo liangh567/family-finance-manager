@@ -6,6 +6,12 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from base_schema import TABLES, validate_schema
+from base_reliability import (
+    BaseTokenMismatch,
+    classify_base_error,
+    require_configured_token,
+    require_record_id,
+)
 from cron_config import build_cron_args
 from market_data import MarketDataError
 from mx_adapter import extract_quote_rows
@@ -13,6 +19,15 @@ from validate_operation import validate_operation
 
 
 class IntegrationContractsTest(unittest.TestCase):
+    def test_skill_pins_reliable_base_write_contract(self):
+        skill = (SCRIPTS.parent / "SKILL.md").read_text(encoding="utf-8")
+
+        self.assertIn("只使用 `feishu_bitable_app_table_record`", skill)
+        self.assertIn("不得使用缩略 token", skill)
+        self.assertIn("`NOTEXIST` 不等于 OAuth 失效", skill)
+        self.assertIn("按业务主键回读", skill)
+        self.assertIn("open_id 是飞书应用隔离的", skill)
+
     def test_base_schema_has_nine_tables_and_valid_links(self):
         validate_schema(TABLES)
         self.assertEqual(
@@ -169,6 +184,50 @@ class IntegrationContractsTest(unittest.TestCase):
         self.assertIn("user:ou_admin", args)
         self.assertIn("0 7 * * *", args)
         self.assertIn("Asia/Shanghai", args)
+
+    def test_abbreviated_base_token_is_rejected(self):
+        with self.assertRaises(BaseTokenMismatch):
+            require_configured_token(
+                "Q0vJbg...bnKh",
+                "Q0vJbgMSuaHPCJsgZgIc6pRbnKh",
+            )
+
+    def test_notexist_is_not_misclassified_as_oauth_failure(self):
+        diagnosis = classify_base_error(
+            {"code": "NOTEXIST", "message": "resource not found"}
+        )
+
+        self.assertEqual("RESOURCE_OR_IDENTIFIER", diagnosis.category)
+        self.assertFalse(diagnosis.retry_after_auth)
+
+    def test_permission_error_requires_permission_recovery(self):
+        diagnosis = classify_base_error(
+            {"code": 91403, "message": "forbidden"}
+        )
+
+        self.assertEqual("PERMISSION", diagnosis.category)
+        self.assertTrue(diagnosis.retry_after_auth)
+
+    def test_explicit_user_authorization_error_is_classified_as_authentication(self):
+        diagnosis = classify_base_error(
+            {
+                "type": "authentication",
+                "subtype": "token_missing",
+                "message": "need_user_authorization",
+            }
+        )
+
+        self.assertEqual("AUTHENTICATION", diagnosis.category)
+        self.assertTrue(diagnosis.retry_after_auth)
+
+    def test_write_result_requires_record_id_before_success(self):
+        with self.assertRaisesRegex(ValueError, "record_id"):
+            require_record_id({"ok": True})
+
+        self.assertEqual(
+            "rec_123",
+            require_record_id({"record": {"record_id": "rec_123"}}),
+        )
 
 
 if __name__ == "__main__":
